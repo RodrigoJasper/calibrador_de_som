@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Calibrador de som</title>
+<meta name="claude:search" content="Analisador de espectro em tempo real (RTA) de 20 Hz a 20 kHz para calibrar som. Gera pink noise, capta o microfone e sobrepõe as duas curvas em escala logarítmica, com gráfico de diferença. Parecido com apps de RTA para afinar caixas de som e salas.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1828">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Calibrador">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<style>
+:root{
+  --bg:#eef1f4;--panel:#ffffff;--text:#16212e;--muted:#5d6b7b;--grid:#d5dbe2;--line:#c2cad3;
+  --ref:#d9820f;--mic:#0b8f8a;--diff:#4b5bd6;--accent:#16212e;--accent-text:#ffffff;
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){--bg:#0d1828;--panel:#13233a;--text:#e6edf5;--muted:#8da0b6;--grid:#223650;--line:#2c4260;--ref:#f2a33a;--mic:#4fd1c5;--diff:#8e9bff;--accent:#e6edf5;--accent-text:#0d1828;color-scheme:dark}
+}
+:root[data-theme="dark"]{--bg:#0d1828;--panel:#13233a;--text:#e6edf5;--muted:#8da0b6;--grid:#223650;--line:#2c4260;--ref:#f2a33a;--mic:#4fd1c5;--diff:#8e9bff;--accent:#e6edf5;--accent-text:#0d1828;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px;line-height:1.4}
+main{max-width:980px;margin:0 auto;padding:14px 14px 28px}
+h1{font-size:20px;margin:4px 0 2px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:0 0 12px;font-size:13px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--panel);color:var(--text);padding:10px 14px;border-radius:8px;min-height:44px;cursor:pointer}
+button[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--diff);outline-offset:2px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);min-width:130px;flex:1}
+label.chk{flex-direction:row;align-items:center;gap:8px;color:var(--text);min-width:0;flex:0 0 auto}
+select{font:inherit;padding:9px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);min-height:40px;max-width:100%}
+input[type=range]{width:100%}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;margin-bottom:8px;font-variant-numeric:tabular-nums}
+.sw{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+canvas{display:block;width:100%;touch-action:pan-y}
+#spec{height:min(52vh,420px)}
+#diff{height:150px}
+.readout{font-size:13px;color:var(--muted);min-height:20px;font-variant-numeric:tabular-nums;margin-top:6px}
+.msg{font-size:13px;color:var(--muted);margin:8px 0 0}
+.err{color:#c0392b}
+h2{font-size:14px;margin:0 0 6px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Calibrador de som</h1>
+  <p class="sub">Analisador de espectro de 20 Hz a 20 kHz com pink noise e comparação com o microfone.</p>
+
+  <div class="panel">
+    <div class="row">
+      <button id="btnNoise" aria-pressed="false">Pink noise: desligado</button>
+      <button id="btnMic" aria-pressed="false">Microfone: desligado</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Volume do ruído: <span id="volVal">−30 dB</span>
+        <input id="vol" type="range" min="-60" max="0" step="1" value="-30"></label>
+      <label>Suavização em frequência
+        <select id="oct"><option value="3">1/3 de oitava</option><option value="6" selected>1/6 de oitava</option><option value="12">1/12 de oitava</option><option value="24">1/24 de oitava</option></select></label>
+      <label>Média no tempo: <span id="avgVal">0,80</span>
+        <input id="avg" type="range" min="0" max="0.97" step="0.01" value="0.8"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Entrada de áudio<select id="dev"><option value="">Padrão</option></select></label>
+      <label class="chk"><input id="align" type="checkbox" checked> Alinhar níveis (comparar só o formato)</label>
+    </div>
+    <p class="msg" id="msg">Comece com o volume baixo e aumente aos poucos. Use caixas de som, não fones, e deixe o microfone na posição de escuta.</p>
+  </div>
+
+  <div class="panel">
+    <div class="legend">
+      <span><i class="sw" style="background:var(--ref)"></i>Saída (pink noise): <b id="lvRef">—</b></span>
+      <span><i class="sw" style="background:var(--mic)"></i>Microfone: <b id="lvMic">—</b></span>
+    </div>
+    <canvas id="spec" aria-label="Espectro de frequências em tempo real"></canvas>
+    <div class="readout" id="cursor">Toque ou passe o mouse no gráfico para ler frequência e nível.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Diferença (microfone − saída)</h2>
+    <canvas id="diff" aria-label="Diferença entre microfone e saída"></canvas>
+    <p class="msg">Acima de 0 dB o ambiente reforça a faixa; abaixo, atenua. Escala de ±18 dB.</p>
+  </div>
+</main>
+
+<script>
+(function(){
+const FMIN=20,FMAX=20000,DBMIN=-100,DBMAX=0,FFT=16384;
+const $=id=>document.getElementById(id);
+let ctx=null,noiseSrc=null,gain=null,refAn=null,micAn=null,micSrc=null,stream=null,pinkBuf=null;
+let noiseOn=false,micOn=false,cursorX=null,last={freqs:[],ref:[],mic:[],diff:[]};
+const cum=new Float64Array(FFT/2+1);
+const refData=new Float32Array(FFT/2),micData=new Float32Array(FFT/2);
+const fmtDb=v=>(v<=-99?'—':v.toFixed(1).replace('.',',')+' dB');
+const fmtHz=f=>f>=1000?(f/1000).toFixed(f>=10000?1:2).replace('.',',')+' kHz':Math.round(f)+' Hz';
+
+function ensureCtx(){
+  if(ctx){ if(ctx.state==='suspended') ctx.resume(); return; }
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  gain=ctx.createGain(); gain.gain.value=0;
+  refAn=ctx.createAnalyser(); micAn=ctx.createAnalyser();
+  [refAn,micAn].forEach(a=>{a.fftSize=FFT;a.smoothingTimeConstant=+$('avg').value});
+  gain.connect(refAn); gain.connect(ctx.destination);
+}
+function makePink(){
+  const len=Math.floor(ctx.sampleRate*20),b=ctx.createBuffer(1,len,ctx.sampleRate),d=b.getChannelData(0);
+  let b0=0,b1=0,b2=0,b3=0,b4=0,b5=0,b6=0,peak=0;
+  for(let i=0;i<len;i++){
+    const w=Math.random()*2-1;
+    b0=.99886*b0+w*.0555179;b1=.99332*b1+w*.0750759;b2=.969*b2+w*.153852;
+    b3=.8665*b3+w*.3104856;b4=.55*b4+w*.5329522;b5=-.7616*b5-w*.016898;
+    const p=b0+b1+b2+b3+b4+b5+b6+w*.5362;b6=w*.115926;
+    d[i]=p;if(Math.abs(p)>peak)peak=Math.abs(p);
+  }
+  for(let i=0;i<len;i++)d[i]/=peak;
+  return b;
+}
+function setVol(){
+  const db=+$('vol').value;$('volVal').textContent=db+' dB'.replace('-','−');
+  $('volVal').textContent=String(db).replace('-','−')+' dB';
+  if(ctx&&noiseOn)gain.gain.setTargetAtTime(Math.pow(10,db/20),ctx.currentTime,.05);
+}
+function toggleNoise(){
+  ensureCtx();
+  if(!noiseOn){
+    if(!pinkBuf)pinkBuf=makePink();
+    noiseSrc=ctx.createBufferSource();noiseSrc.buffer=pinkBuf;noiseSrc.loop=true;
+    noiseSrc.connect(gain);noiseSrc.start();
+    noiseOn=true;setVol();
+  }else{
+    gain.gain.setTargetAtTime(0,ctx.currentTime,.05);
+    const s=noiseSrc;setTimeout(()=>{try{s.stop();s.disconnect()}catch(e){}},300);
+    noiseOn=false;
+  }
+  $('btnNoise').setAttribute('aria-pressed',noiseOn);
+  $('btnNoise').textContent='Pink noise: '+(noiseOn?'ligado':'desligado');
+}
+async function listDevices(){
+  try{
+    const ds=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+    const sel=$('dev'),cur=sel.value;sel.innerHTML='<option value="">Padrão</option>';
+    ds.forEach((d,i)=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||'Entrada '+(i+1);sel.appendChild(o)});
+    sel.value=cur;
+  }catch(e){}
+}
+function stopMic(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(micSrc)try{micSrc.disconnect()}catch(e){}
+  stream=null;micSrc=null;micOn=false;
+  $('btnMic').setAttribute('aria-pressed',false);$('btnMic').textContent='Microfone: desligado';
+}
+async function startMic(){
+  ensureCtx();
+  const msg=$('msg');msg.classList.remove('err');
+  try{
+    const id=$('dev').value;
+    stream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:id?{exact:id}:undefined,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    micSrc=ctx.createMediaStreamSource(stream);micSrc.connect(micAn);micOn=true;
+    $('btnMic').setAttribute('aria-pressed',true);$('btnMic').textContent='Microfone: ligado';
+    listDevices();
+  }catch(e){
+    msg.classList.add('err');
+    msg.textContent='Não foi possível usar o microfone. Permita o acesso nas configurações do navegador ou abra esta página em uma aba própria.';
+  }
+}
+$('btnNoise').onclick=toggleNoise;
+$('btnMic').onclick=()=>micOn?stopMic():startMic();
+$('dev').onchange=()=>{if(micOn){stopMic();startMic()}};
+$('vol').oninput=setVol;
+$('avg').oninput=()=>{const v=+$('avg').value;$('avgVal').textContent=v.toFixed(2).replace('.',',');if(ctx){refAn.smoothingTimeConstant=v;micAn.smoothingTimeConstant=v}};
+
+/* Cálculo de níveis por banda: soma de potência em frações de oitava (pink noise fica plano). */
+function curve(data,freqs,n,binHz){
+  const N=data.length;cum[0]=0;
+  for(let i=0;i<N;i++){const v=data[i];cum[i+1]=cum[i]+(isFinite(v)?Math.pow(10,v/10):0)}
+  const cf=x=>{if(x<=0)return 0;if(x>=N)return cum[N];const i=Math.floor(x);return cum[i]+(cum[i+1]-cum[i])*(x-i)};
+  const h=Math.pow(2,1/(2*n)),out=new Float32Array(freqs.length);
+  for(let k=0;k<freqs.length;k++){
+    const f=freqs[k],p=cf(f*h/binHz+.5)-cf(f/h/binHz+.5);
+    out[k]=10*Math.log10(p+1e-12);
+  }
+  return {out,total:10*Math.log10(cum[N]+1e-12)};
+}
+function fit(c){
+  const r=c.getBoundingClientRect(),d=window.devicePixelRatio||1,w=Math.round(r.width*d),h=Math.round(r.height*d);
+  if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+  const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);return{g,W:r.width,H:r.height};
+}
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const M={l:40,r:8,t:8,b:20};
+const FGRID=[20,50,100,200,500,1000,2000,5000,10000,20000];
+const xOf=(f,pw)=>M.l+Math.log(f/FMIN)/Math.log(FMAX/FMIN)*pw;
+
+function frame(g,W,H,yMin,yMax,yStep,fmtY){
+  const pw=W-M.l-M.r,ph=H-M.t-M.b;
+  g.clearRect(0,0,W,H);g.font='11px system-ui,sans-serif';
+  g.lineWidth=1;g.strokeStyle=css('--grid');g.fillStyle=css('--muted');
+  g.textAlign='right';g.textBaseline='middle';
+  for(let v=yMin;v<=yMax;v+=yStep){const y=M.t+(yMax-v)/(yMax-yMin)*ph;g.beginPath();g.moveTo(M.l,y+.5);g.lineTo(W-M.r,y+.5);g.stroke();g.fillText(fmtY(v),M.l-5,y)}
+  g.textAlign='center';g.textBaseline='top';
+  FGRID.forEach(f=>{const x=Math.round(xOf(f,pw))+.5;g.beginPath();g.moveTo(x,M.t);g.lineTo(x,M.t+ph);g.stroke();g.fillText(f>=1000?(f/1000)+'k':f,x,H-M.b+5)});
+  return{pw,ph};
+}
+function plot(g,vals,pw,ph,yMin,yMax,color,fill){
+  const n=vals.length;g.beginPath();
+  for(let k=0;k<n;k++){
+    const x=M.l+k/(n-1)*pw,v=Math.max(yMin,Math.min(yMax,vals[k])),y=M.t+(yMax-v)/(yMax-yMin)*ph;
+    k?g.lineTo(x,y):g.moveTo(x,y);
+  }
+  if(fill){g.save();g.lineTo(M.l+pw,M.t+ph);g.lineTo(M.l,M.t+ph);g.closePath();g.globalAlpha=.12;g.fillStyle=color;g.fill();g.restore();
+    g.beginPath();for(let k=0;k<n;k++){const x=M.l+k/(n-1)*pw,v=Math.max(yMin,Math.min(yMax,vals[k])),y=M.t+(yMax-v)/(yMax-yMin)*ph;k?g.lineTo(x,y):g.moveTo(x,y)}}
+  g.strokeStyle=color;g.lineWidth=2;g.lineJoin='round';g.stroke();
+}
+
+function draw(){
+  requestAnimationFrame(draw);
+  const A=fit($('spec')),pw=A.W-M.l-M.r,ph=A.H-M.t-M.b;
+  const cols=Math.max(40,Math.floor(pw/2)),freqs=new Float32Array(cols);
+  for(let k=0;k<cols;k++)freqs[k]=FMIN*Math.pow(FMAX/FMIN,k/(cols-1));
+  const n=+$('oct').value,binHz=ctx?ctx.sampleRate/FFT:48000/FFT;
+  let ref=null,mic=null,refTot=null,micTot=null;
+  if(ctx&&noiseOn){refAn.getFloatFrequencyData(refData);const c=curve(refData,freqs,n,binHz);ref=c.out;refTot=c.total}
+  if(ctx&&micOn){micAn.getFloatFrequencyData(micData);const c=curve(micData,freqs,n,binHz);mic=c.out;micTot=c.total}
+  let off=0,diff=null;
+  if(ref&&mic){
+    let s=0,cnt=0;
+    for(let k=0;k<cols;k++)if(freqs[k]>=100&&freqs[k]<=10000){s+=ref[k]-mic[k];cnt++}
+    const mean=s/cnt;
+    off=$('align').checked?mean:0;
+    diff=new Float32Array(cols);
+    for(let k=0;k<cols;k++)diff[k]=mic[k]+off-ref[k];
+  }
+  if(mic&&off){mic=mic.map(v=>v+off)}
+  const F=frame(A.g,A.W,A.H,DBMIN,DBMAX,10,v=>String(v).replace('-','−'));
+  if(mic)plot(A.g,mic,F.pw,F.ph,DBMIN,DBMAX,css('--mic'),true);
+  if(ref)plot(A.g,ref,F.pw,F.ph,DBMIN,DBMAX,css('--ref'),true);
+  if(cursorX!==null&&cursorX>=M.l&&cursorX<=A.W-M.r){A.g.strokeStyle=css('--text');A.g.globalAlpha=.5;A.g.lineWidth=1;A.g.beginPath();A.g.moveTo(cursorX+.5,M.t);A.g.lineTo(cursorX+.5,M.t+F.ph);A.g.stroke();A.g.globalAlpha=1}
+  last={freqs,ref,mic,diff,pw:F.pw};
+
+  const B=fit($('diff'));
+  const FD=frame(B.g,B.W,B.H,-18,18,6,v=>(v>0?'+':v<0?'−':'')+Math.abs(v));
+  const z=M.t+FD.ph/2;B.g.strokeStyle=css('--muted');B.g.lineWidth=1;B.g.beginPath();B.g.moveTo(M.l,z+.5);B.g.lineTo(B.W-M.r,z+.5);B.g.stroke();
+  if(diff)plot(B.g,diff,FD.pw,FD.ph,-18,18,css('--diff'),false);
+  if(cursorX!==null&&cursorX>=M.l&&cursorX<=B.W-M.r){B.g.strokeStyle=css('--text');B.g.globalAlpha=.5;B.g.beginPath();B.g.moveTo(cursorX+.5,M.t);B.g.lineTo(cursorX+.5,M.t+FD.ph);B.g.stroke();B.g.globalAlpha=1}
+
+  $('lvRef').textContent=ref?fmtDb(refTot):'—';
+  $('lvMic').textContent=mic?fmtDb(micTot):'—';
+  updateCursor();
+}
+function updateCursor(){
+  const el=$('cursor');
+  if(cursorX===null||!last.freqs.length){return}
+  const pw=last.pw,k=Math.round((cursorX-M.l)/pw*(last.freqs.length-1));
+  if(k<0||k>=last.freqs.length)return;
+  let t=fmtHz(last.freqs[k]);
+  if(last.ref)t+=' · saída '+fmtDb(last.ref[k]);
+  if(last.mic)t+=' · mic '+fmtDb(last.mic[k]);
+  if(last.diff)t+=' · dif. '+(last.diff[k]>=0?'+':'−')+Math.abs(last.diff[k]).toFixed(1).replace('.',',')+' dB';
+  el.textContent=t;
+}
+const cv=$('spec');
+const setX=e=>{cursorX=e.clientX-cv.getBoundingClientRect().left};
+cv.addEventListener('pointermove',setX);cv.addEventListener('pointerdown',setX);
+cv.addEventListener('pointerleave',()=>{cursorX=null;$('cursor').textContent='Toque ou passe o mouse no gráfico para ler frequência e nível.'});
+requestAnimationFrame(draw);
+})();
+</script>
+<script>
+if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))}
+</script>
+</body>
+</html>
