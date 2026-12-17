@@ -75,9 +75,25 @@ h2{font-size:14px;margin:0 0 6px}
   </div>
 
   <div class="panel">
+    <h2>Calibração do microfone</h2>
+    <div class="row">
+      <button id="btnCal">Calibrar microfone</button>
+      <button id="btnImp">Importar arquivo</button>
+      <button id="btnClr">Remover</button>
+      <input id="file" type="file" accept=".txt,.cal,.csv,text/plain" hidden>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="chk"><input id="useCal" type="checkbox" checked> Aplicar correção</label>
+      <label class="chk"><input id="invCal" type="checkbox"> Arquivo importado é a resposta do mic (inverter)</label>
+    </div>
+    <p class="msg" id="calMsg"></p>
+    <p class="msg">Calibrar: coloque o celular a uns 40 cm do centro de uma caixa que seja a mais plana que você tiver (monitor de estúdio, de preferência), em ambiente silencioso, ajuste o volume para o ruído ficar bem audível e toque em “Calibrar microfone”. O app mede por 10 segundos e guarda a correção neste aparelho. A calibração automática assume que essa caixa é plana; se você tiver o arquivo de calibração de um microfone de medição, prefira importá-lo. A correção vale só para a análise na tela, o áudio não é alterado.</p>
+  </div>
+
+  <div class="panel">
     <div class="legend">
       <span><i class="sw" style="background:var(--ref)"></i>Saída (pink noise): <b id="lvRef">—</b></span>
-      <span><i class="sw" style="background:var(--mic)"></i>Microfone: <b id="lvMic">—</b></span>
+      <span><i class="sw" style="background:var(--mic)"></i><span id="micLabel">Microfone</span>: <b id="lvMic">—</b></span>
     </div>
     <canvas id="spec" aria-label="Espectro de frequências em tempo real"></canvas>
     <div class="readout" id="cursor">Toque ou passe o mouse no gráfico para ler frequência e nível.</div>
@@ -219,6 +235,98 @@ function plot(g,vals,pw,ph,yMin,yMax,color,fill){
   g.strokeStyle=color;g.lineWidth=2;g.lineJoin='round';g.stroke();
 }
 
+/* ===== Calibração do microfone ===== */
+const CAL_N=240,calF=new Float32Array(CAL_N);
+for(let k=0;k<CAL_N;k++)calF[k]=FMIN*Math.pow(FMAX/FMIN,k/(CAL_N-1));
+let corr=null,corrInfo=null;
+const cal={on:false,t0:0,dur:10000,sumM:null,sumR:null,tot:0,frames:0,wasNoise:false};
+try{const sv=JSON.parse(localStorage.getItem('cal-mic')||'null');if(sv&&sv.pts&&sv.pts.length===CAL_N){corr=sv.pts;corrInfo=sv}}catch(e){}
+function saveCal(pts,src){
+  corr=pts;corrInfo={pts,src,date:new Date().toLocaleDateString('pt-BR')};
+  try{localStorage.setItem('cal-mic',JSON.stringify(corrInfo))}catch(e){}
+  $('useCal').checked=true;showCalMsg();
+}
+function showCalMsg(extra){
+  const m=$('calMsg');m.classList.remove('err');
+  if(extra){m.textContent=extra;return}
+  if(!corr){m.textContent='Sem calibração. O microfone está sendo exibido como o aparelho o capta.';return}
+  const mx=Math.max(...corr.map(Math.abs)).toFixed(1).replace('.',',');
+  m.textContent='Correção '+($('useCal').checked?'ativa':'desativada')+' ('+corrInfo.src+', '+corrInfo.date+'). Ajuste máximo de '+mx+' dB.';
+}
+function calError(t){const m=$('calMsg');m.classList.add('err');m.textContent=t}
+function corrAt(freqs){
+  const out=new Float32Array(freqs.length);
+  for(let k=0;k<freqs.length;k++){
+    let t=Math.log(freqs[k]/FMIN)/Math.log(FMAX/FMIN)*(CAL_N-1);
+    t=Math.max(0,Math.min(CAL_N-1.0001,t));const i=Math.floor(t);
+    out[k]=corr[i]+(corr[i+1]-corr[i])*(t-i);
+  }
+  return out;
+}
+async function startCalibration(){
+  if(cal.on){cancelCal('Calibração cancelada.');return}
+  if(!micOn)await startMic();
+  if(!micOn)return;
+  cal.wasNoise=noiseOn;if(!noiseOn)toggleNoise();
+  cal.sumM=new Float64Array(CAL_N);cal.sumR=new Float64Array(CAL_N);cal.tot=0;cal.frames=0;
+  cal.t0=performance.now()+1500;cal.on=true;
+  $('btnCal').textContent='Cancelar calibração';$('calMsg').classList.remove('err');
+}
+function endCal(){
+  cal.on=false;$('btnCal').textContent='Calibrar microfone';
+  if(!cal.wasNoise&&noiseOn)toggleNoise();
+}
+function cancelCal(t){endCal();showCalMsg(t)}
+function finishCal(){
+  endCal();
+  if(!cal.frames||cal.tot/cal.frames<-85){calError('Sinal do microfone muito baixo. Aumente o volume do ruído, aproxime o celular da caixa e tente de novo.');return}
+  const dev=[];let s=0,c=0;
+  for(let k=0;k<CAL_N;k++){
+    const d=10*Math.log10((cal.sumM[k]+1e-20)/(cal.sumR[k]+1e-20));dev.push(d);
+    if(calF[k]>=200&&calF[k]<=2000){s+=d;c++}
+  }
+  const m=s/c;
+  saveCal(dev.map(v=>Math.max(-15,Math.min(15,-(v-m)))),'automática');
+}
+function calStep(binHz){
+  if(!cal.on)return;
+  if(!(ctx&&noiseOn&&micOn)){cancelCal('Calibração interrompida: ruído e microfone precisam ficar ligados.');return}
+  const now=performance.now();
+  if(now<cal.t0){showCalMsg('Estabilizando o sinal…');return}
+  const m=curve(micData,calF,3,binHz),r=curve(refData,calF,3,binHz);
+  for(let k=0;k<CAL_N;k++){cal.sumM[k]+=Math.pow(10,m.out[k]/10);cal.sumR[k]+=Math.pow(10,r.out[k]/10)}
+  cal.tot+=m.total;cal.frames++;
+  if(now>=cal.t0+cal.dur){finishCal();return}
+  showCalMsg('Calibrando… '+Math.ceil((cal.t0+cal.dur-now)/1000)+' s. Deixe o celular parado e faça silêncio.');
+}
+function interpLog(pts,f){
+  if(f<=pts[0][0])return pts[0][1];
+  const L=pts.length-1;if(f>=pts[L][0])return pts[L][1];
+  let i=0;while(pts[i+1][0]<f)i++;
+  const a=pts[i],b=pts[i+1];return a[1]+(b[1]-a[1])*Math.log(f/a[0])/Math.log(b[0]/a[0]);
+}
+async function importFile(e){
+  const f=e.target.files[0];if(!f)return;
+  const pts=[];
+  (await f.text()).split(/\r?\n/).forEach(l=>{
+    l=l.trim();if(!l||/^["*#;]/.test(l))return;
+    let p=l.split(/[\t; ]+/);if(p.length<2)p=l.split(',');
+    const a=parseFloat(String(p[0]).replace(',','.')),b=parseFloat(String(p[1]).replace(',','.'));
+    if(isFinite(a)&&isFinite(b)&&a>0)pts.push([a,b]);
+  });
+  e.target.value='';
+  if(pts.length<3){calError('Não consegui ler o arquivo. Use linhas com “frequência  dB”.');return}
+  pts.sort((x,y)=>x[0]-y[0]);
+  const sg=$('invCal').checked?-1:1;
+  saveCal(Array.from(calF,fr=>Math.max(-20,Math.min(20,sg*interpLog(pts,fr)))),'arquivo '+f.name);
+}
+$('btnCal').onclick=startCalibration;
+$('btnImp').onclick=()=>$('file').click();
+$('file').onchange=importFile;
+$('btnClr').onclick=()=>{if(cal.on)endCal();corr=null;corrInfo=null;try{localStorage.removeItem('cal-mic')}catch(e){}showCalMsg()};
+$('useCal').onchange=()=>showCalMsg();
+showCalMsg();
+
 function draw(){
   requestAnimationFrame(draw);
   const A=fit($('spec')),pw=A.W-M.l-M.r,ph=A.H-M.t-M.b;
@@ -228,6 +336,10 @@ function draw(){
   let ref=null,mic=null,refTot=null,micTot=null;
   if(ctx&&noiseOn){refAn.getFloatFrequencyData(refData);const c=curve(refData,freqs,n,binHz);ref=c.out;refTot=c.total}
   if(ctx&&micOn){micAn.getFloatFrequencyData(micData);const c=curve(micData,freqs,n,binHz);mic=c.out;micTot=c.total}
+  calStep(binHz);
+  const useC=!!(corr&&$('useCal').checked);
+  if(mic&&useC){const cc=corrAt(freqs);mic=mic.map((v,k)=>v+cc[k])}
+  $('micLabel').textContent=useC?'Microfone (corrigido)':'Microfone';
   let off=0,diff=null;
   if(ref&&mic){
     let s=0,cnt=0;
